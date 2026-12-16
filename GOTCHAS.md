@@ -226,6 +226,8 @@ A worthwhile half-step under any option: move the section labels and standing de
 
 ## 4d. The MCP capability secret is in this public repo — highest-priority finding
 
+**Status: fixed in code by the `secret-from-env` change** — `server.js` now reads `MCP_SECRET` and refuses to start without it. The rotation itself (steps 2 and 3 below) is done by hand.
+
 `walk-mcp/server.js` hardcodes `SECRET = "wR7kPm2ZqXv9TnE4bYcH8dLsJ3fA"`, and the MCP endpoint is `/mcp/<SECRET>`. That string is the **entire** authentication on the endpoint, and it is committed to a public repository.
 
 Anyone holding it plus the Cloud Run service URL gets full read **and write** on the board and the strategy record — through the admin SDK, which **bypasses the database rules completely**. Uid-scoping `/strategyReference` does nothing against this path.

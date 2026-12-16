@@ -270,7 +270,17 @@ const { StreamableHTTPServerTransport } = require("@modelcontextprotocol/sdk/ser
 const { z } = require("zod");
 const admin = require("firebase-admin");
 
-const SECRET = "wR7kPm2ZqXv9TnE4bYcH8dLsJ3fA";        // MCP capability URL — unchanged from v20.0
+// MCP capability URL. Read from the MCP_SECRET env var on the Cloud Run
+// service — never committed (GOTCHAS §4d). There is deliberately NO fallback:
+// the value that used to sit here is public and burned, so a service that
+// cannot find a fresh one refuses to start rather than serve on it. On Cloud
+// Run a revision that exits at start-up never takes traffic, so a missing var
+// leaves the previous revision serving rather than taking the connector down.
+const SECRET = process.env.MCP_SECRET;
+if (!SECRET || SECRET.length < 24) {
+  console.error("FATAL: MCP_SECRET is missing or shorter than 24 characters. Set it on the Cloud Run service (see GOTCHAS §4d).");
+  process.exit(1);
+}
 const PATH = "/mcp/" + SECRET;
 const NODE = "walkReference";
 const HISTORY = "walkReferenceHistory";
