@@ -10,7 +10,8 @@
   v123.0 — Fourth document: the terms bank (/termsBank). A personal glossary
            of named ideas — management theory, organisational behaviour,
            behavioural economics — so the right term is to hand when making
-           a case. Two tools on the same connector: get_terms (full read, or
+           a case. Each term has a one-line summary, the fuller theory, its
+           origin and a growing list of examples (addExample). Two tools on the same connector: get_terms (full read, or
            q to search before adding) and patch_terms (atomic batches and
            dryRun, as on patch_review). Ids are slugs of the name; related
            links are stored one way and the reverse is derived; a name that
@@ -2036,8 +2037,8 @@ function buildServer() {
 
      Shape:
        themes[] = { id, name }                       — array order IS display order
-       terms[]  = { id, term, aka[], themeId, meaning, origin, example,
-                    related[] (term ids), sources[] {title,url},
+       terms[]  = { id, term, aka[], themeId, summary, meaning, origin,
+                    examples[] (strings), related[] (term ids), sources[] {title,url},
                     state live|retired, added, updated }
        meta     = { lastUpdated, updatedBy }
 
@@ -2052,6 +2053,10 @@ function buildServer() {
   const tNorm = s => String(s || "").trim().toLowerCase();
   const tFindTerm = (doc, id) => asArray(doc.terms).find(t => t && t.id === String(id));
   const tFindTheme = (doc, id) => asArray(doc.themes).find(t => t && t.id === String(id));
+  // The theory is general; examples are where it met real life, and a term
+  // can collect several over time. A legacy single `example` folds in.
+  const tExamples = (list, single) => [...asArray(list), ...(single ? [single] : [])]
+    .map(e => String(e || "").trim()).filter(Boolean);
   const tSources = list => asArray(list).filter(s => s && s.url).map(s => {
     const out = { url: String(s.url) };
     if (s.title) out.title = String(s.title);
@@ -2071,8 +2076,8 @@ function buildServer() {
 
   server.tool(
     "get_terms",
-    "Read Richard's terms bank — his personal glossary of named ideas about how organisations and people behave (management theory, organisational behaviour, behavioural economics). A FOURTH document on this connector, separate from the board, the strategy record and the review. Returns themes[] (array order is display order), terms[] (id, term, aka[], themeId, meaning, origin, example, related[] term ids, sources[] {title,url}, state live|retired, added, updated) and meta, plus _derived.relatedBy (which terms link TO each term — links are stored one way). Pass q to return only terms whose name, aliases, meaning, origin or example contain it — the cheap way to check whether a term is already banked before adding it.",
-    { q: z.string().optional().describe("Case-insensitive search across term, aka, meaning, origin and example") },
+    "Read Richard's terms bank — his personal glossary of named ideas about how organisations and people behave (management theory, organisational behaviour, behavioural economics). A FOURTH document on this connector, separate from the board, the strategy record and the review. Returns themes[] (array order is display order), terms[] (id, term, aka[], themeId, summary (one line), meaning (the fuller theory), origin, examples[] (strings), related[] term ids, sources[] {title,url}, state live|retired, added, updated) and meta, plus _derived.relatedBy (which terms link TO each term — links are stored one way). Pass q to return only terms whose name, aliases, summary, meaning, origin or examples contain it — the cheap way to check whether a term is already banked before adding it.",
+    { q: z.string().optional().describe("Case-insensitive search across term, aka, summary, meaning, origin and examples") },
     async ({ q }) => {
       const snap = await db.ref(TNODE).get();
       if (!snap.exists()) return { content: [{ type: "text", text:
@@ -2082,7 +2087,7 @@ function buildServer() {
       doc.terms = asArray(doc.terms);
       if (q) {
         const needle = tNorm(q);
-        const hits = doc.terms.filter(t => t && [t.term, ...asArray(t.aka), t.meaning, t.origin, t.example]
+        const hits = doc.terms.filter(t => t && [t.term, ...asArray(t.aka), t.summary, t.meaning, t.origin, ...asArray(t.examples)]
           .some(f => tNorm(f).includes(needle)));
         return { content: [{ type: "text", text: JSON.stringify({ q, matches: hits, themes: doc.themes }, null, 2) }] };
       }
@@ -2099,13 +2104,14 @@ function buildServer() {
     "  { op:'renameTheme', themeId:'...', name:'...' }\n" +
     "  { op:'moveTheme', themeId:'...', after:'<themeId>' }  — or before:'<themeId>'; neither = to the end\n" +
     "TERMS:\n" +
-    "  { op:'addTerm', term:'Double-loop learning', themeId:'...', meaning:'...', origin:'...', example:'...', aka:['...'], related:['<termId>'], sources:[{title:'...', url:'https://...'}] }  — term, themeId and meaning required. Refused if the name already exists as a term or alias: check with get_terms q first, and add an example to the existing entry instead.\n" +
-    "  { op:'setTerm', termId:'...', term:'...', themeId:'...', meaning:'...', origin:'...', example:'...', aka:[...] }  — replaces only the fields you pass\n" +
+    "  { op:'addTerm', term:'Double-loop learning', themeId:'...', summary:'<one line>', meaning:'<the theory>', origin:'...', examples:['...'], aka:['...'], related:['<termId>'], sources:[{title:'...', url:'https://...'}] }  — term, themeId, summary and meaning required. Refused if the name already exists as a term or alias: check with get_terms q first, and use addExample on the existing entry instead.\n" +
+    "  { op:'setTerm', termId:'...', term:'...', themeId:'...', summary:'...', meaning:'...', origin:'...', examples:[...], aka:[...] }  — replaces only the fields you pass (examples replaces the whole list)\n" +
+    "  { op:'addExample', termId:'...', text:'...' }  — appends one example; the usual way a term grows\n" +
     "  { op:'link', termId:'a', relatedId:'b' }  — stored one way; the reverse link is derived for display\n" +
     "  { op:'unlink', termId:'a', relatedId:'b' }\n" +
     "  { op:'addSource', termId:'...', title:'...', url:'https://...' }\n" +
     "  { op:'retireTerm', termId:'...' }  /  { op:'restoreTerm', termId:'...' }  — no hard delete; a retired term stays readable but is hidden on the page by default\n" +
-    "WRITING RULES: British spelling, en dashes. meaning in plain English (2–3 sentences, ending with the everyday version if there is one); origin = who, when, where published; example = one or two sentences. An example drawn from Richard's work must be one he actually described, and names no colleagues.",
+    "WRITING RULES: British spelling, en dashes. Themes are about the THEORY and must make sense in any sector or job – never name the League in a theme. summary = one plain line, under ~20 words; meaning = the fuller theory in plain English (2–4 sentences, ending with the everyday version if there is one); origin = who, when, where published; each example = one or two sentences. An example drawn from Richard's work must be something he actually identified in conversation, and names no colleagues – describe the role instead.",
     {
       ops: z.string().describe("JSON array of operation objects, applied in order"),
       dryRun: z.boolean().optional().describe("Validate and report what would change; nothing written")
@@ -2123,7 +2129,8 @@ function buildServer() {
       const doc = prior ? JSON.parse(JSON.stringify(prior)) : { themes: [], terms: [], meta: {} };
       doc.themes = asArray(doc.themes).filter(Boolean);
       doc.terms = asArray(doc.terms).filter(Boolean);
-      doc.terms.forEach(t => { t.aka = asArray(t.aka); t.related = asArray(t.related); t.sources = asArray(t.sources); });
+      doc.terms.forEach(t => { t.aka = asArray(t.aka); t.related = asArray(t.related); t.sources = asArray(t.sources);
+        t.examples = tExamples(t.examples, t.example); delete t.example; });
       const now = new Date().toISOString();
       const applied = [], errors = [];
       const need = (o, i, keys) => {
@@ -2176,7 +2183,7 @@ function buildServer() {
             }
 
             case "addTerm": {
-              if (!need(o, i, ["term", "themeId", "meaning"])) break;
+              if (!need(o, i, ["term", "themeId", "summary", "meaning"])) break;
               if (!tFindTheme(doc, o.themeId)) { errors.push("op " + i + ": theme " + o.themeId + " not found"); break; }
               const id = tSlug(o.term);
               if (!id) { errors.push("op " + i + ": addTerm term gives an empty id"); break; }
@@ -2191,9 +2198,10 @@ function buildServer() {
                 id, term: String(o.term).trim(),
                 aka: asArray(o.aka).map(a => String(a).trim()).filter(Boolean),
                 themeId: String(o.themeId),
+                summary: String(o.summary).trim(),
                 meaning: String(o.meaning).trim(),
                 origin: String(o.origin || "").trim(),
-                example: String(o.example || "").trim(),
+                examples: tExamples(o.examples, o.example),
                 related, sources: tSources(o.sources),
                 state: "live", added: now, updated: now
               });
@@ -2211,8 +2219,9 @@ function buildServer() {
                 if (clash) { errors.push("op " + i + ": '" + o.term + "' is already banked as " + clash.id); break; }
               }
               // The id does NOT follow a rename: related[] links elsewhere point at it.
-              ["term", "themeId", "meaning", "origin", "example"].forEach(k => {
+              ["term", "themeId", "summary", "meaning", "origin"].forEach(k => {
                 if (o[k] !== undefined) t[k] = String(o[k]).trim(); });
+              if (o.examples !== undefined) t.examples = tExamples(o.examples);
               if (o.aka !== undefined) t.aka = asArray(o.aka).map(a => String(a).trim()).filter(Boolean);
               t.updated = now;
               applied.push("term~ " + t.id);
@@ -2228,6 +2237,18 @@ function buildServer() {
               else t.related = t.related.filter(x => x !== r.id);
               t.updated = now;
               applied.push((o.op === "link" ? "link " : "unlink ") + t.id + "→" + r.id);
+              break;
+            }
+
+            case "addExample": {
+              const t = tFindTerm(doc, o.termId);
+              if (!t) { errors.push("op " + i + ": term " + o.termId + " not found"); break; }
+              if (!need(o, i, ["text"])) break;
+              t.examples = tExamples(t.examples, t.example);
+              delete t.example;
+              t.examples.push(String(o.text).trim());
+              t.updated = now;
+              applied.push("example " + t.id);
               break;
             }
 
