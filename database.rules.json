@@ -1,6 +1,6 @@
 {
   "_comment": [
-    "Walk Reference — Realtime Database rules. v121 (13/08/2026).",
+    "Walk Reference — Realtime Database rules. v123 (16/12/2026).",
     "",
     "Deny by default, then grant leaf by leaf. The boundary this enforces is the",
     "one the whole system rests on: CLAUDE AUTHORS, THE APP ANNOTATES. Claude-",
@@ -27,6 +27,11 @@
     "load-bearing security control for that document (review/SPEC.md §5) —",
     "after deploying, verify it: signed out and signed in as any other account,",
     "a read of /reviewStore must return permission_denied.",
+    "",
+    "The terms bank (v123, 16/12/2026) is the fourth node on the same posture:",
+    "one uid may read, nobody may write; patch_terms writes through the admin",
+    "SDK. Its page lives in a separate repo (rckdo/terms) and only reads. Same",
+    "check after deploying: signed out, /termsBank must return permission_denied.",
     "",
     "It is also the one node scoped by UID rather than by email claim, and the",
     "difference matters. auth.token.email is only as trustworthy as the providers",
@@ -159,6 +164,11 @@
     },
 
     "reviewStore": {
+      ".read": "auth != null && auth.uid === 'RarEkDHiZYNV10oz3AkGZSjEbKl2'",
+      ".write": false
+    },
+
+    "termsBank": {
       ".read": "auth != null && auth.uid === 'RarEkDHiZYNV10oz3AkGZSjEbKl2'",
       ".write": false
     },

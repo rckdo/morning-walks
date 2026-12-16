@@ -1,12 +1,25 @@
 /*
   POSTITPA — BOARD SERVER
-  v121.0 — 13/08/2026
+  v123.0 — 16/12/2026
   (Supersedes every earlier server file in this build — deploy this one.)
 
   This server reads and writes the board. It does not think. There is no
   model call in this file and no API key on the service.
 
   Changelog:
+  v123.0 — Fourth document: the terms bank (/termsBank). A personal glossary
+           of named ideas — management theory, organisational behaviour,
+           behavioural economics — so the right term is to hand when making
+           a case. Two tools on the same connector: get_terms (full read, or
+           q to search before adding) and patch_terms (atomic batches and
+           dryRun, as on patch_review). Ids are slugs of the name; related
+           links are stored one way and the reverse is derived; a name that
+           already exists as a term or alias is refused, so each idea lives
+           once. No hard delete: retireTerm / restoreTerm. Every write
+           archives a delta (termsBankOps, capped 200). Access mirrors the
+           strategy record: one uid reads, nobody writes except this server.
+           The page lives in its own repo (rckdo/terms) and only reads.
+           Nothing else in this file changes.
   v122.0 — Safer writes on the review document. Five additions, specced and
            acceptance-tested by the owner:
            (1) patch_review batches are ATOMIC. One invalid op (unknown name,
@@ -291,6 +304,13 @@ const ROPS = "reviewStoreOps";
 const REXPORTS = "reviewStoreExports";
 const EXPORTS_KEEP = 20;
 
+// The terms bank — the fourth document. A personal glossary of named ideas
+// (management, organisational behaviour, behavioural economics). Same access
+// model as the strategy record and the review: readable by one uid, writable
+// only through here. Its page lives in a separate repo (rckdo/terms).
+const TNODE = "termsBank";
+const TOPS = "termsBankOps";
+
 // There is no API key here, and there must never be one again. This server
 // reads and writes the board; it does not think. Every judgement call is made
 // by Claude in a client Richard is actually talking to, on the subscription.
@@ -439,7 +459,7 @@ const archiveDelta = (board, operations, applied) =>
 /* ============================== MCP tools ============================== */
 
 function buildServer() {
-  const server = new McpServer({ name: "walk-reference", version: "122.0" });
+  const server = new McpServer({ name: "walk-reference", version: "123.0" });
 
   server.tool(
     "get_reference",
@@ -2010,6 +2030,264 @@ function buildServer() {
     }
   );
 
+  /* ============================ Terms bank ============================
+     A personal glossary. Small (tens of entries, not thousands), so a full
+     read is cheap and is the normal way a session starts.
+
+     Shape:
+       themes[] = { id, name }                       — array order IS display order
+       terms[]  = { id, term, aka[], themeId, meaning, origin, example,
+                    related[] (term ids), sources[] {title,url},
+                    state live|retired, added, updated }
+       meta     = { lastUpdated, updatedBy }
+
+     Ids are slugs of the name ("double-loop-learning"), so related[] reads
+     like English in a raw read. Links are stored ONE way and the page and
+     get_terms derive the reverse, so linking A to B never needs a second write
+     to keep B honest. No hard delete: a term retires and stays readable.
+     Batches are atomic, as on patch_review: one bad op, nothing written. */
+
+  const tSlug = s => String(s || "").trim().toLowerCase()
+    .replace(/[‘’']/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const tNorm = s => String(s || "").trim().toLowerCase();
+  const tFindTerm = (doc, id) => asArray(doc.terms).find(t => t && t.id === String(id));
+  const tFindTheme = (doc, id) => asArray(doc.themes).find(t => t && t.id === String(id));
+  const tSources = list => asArray(list).filter(s => s && s.url).map(s => {
+    const out = { url: String(s.url) };
+    if (s.title) out.title = String(s.title);
+    return out;
+  });
+  const tRelatedBy = doc => {
+    const by = {};
+    asArray(doc.terms).forEach(t => asArray(t && t.related).forEach(r => {
+      (by[r] = by[r] || []).push(t.id);
+    }));
+    return by;
+  };
+  // A name already taken — as a term OR as one of another term's aliases —
+  // is a duplicate. The bank is only useful if each idea lives once.
+  const tClash = (doc, name, exceptId) => asArray(doc.terms).find(t => t && t.id !== exceptId &&
+    (tNorm(t.term) === tNorm(name) || asArray(t.aka).some(a => tNorm(a) === tNorm(name))));
+
+  server.tool(
+    "get_terms",
+    "Read Richard's terms bank — his personal glossary of named ideas about how organisations and people behave (management theory, organisational behaviour, behavioural economics). A FOURTH document on this connector, separate from the board, the strategy record and the review. Returns themes[] (array order is display order), terms[] (id, term, aka[], themeId, meaning, origin, example, related[] term ids, sources[] {title,url}, state live|retired, added, updated) and meta, plus _derived.relatedBy (which terms link TO each term — links are stored one way). Pass q to return only terms whose name, aliases, meaning, origin or example contain it — the cheap way to check whether a term is already banked before adding it.",
+    { q: z.string().optional().describe("Case-insensitive search across term, aka, meaning, origin and example") },
+    async ({ q }) => {
+      const snap = await db.ref(TNODE).get();
+      if (!snap.exists()) return { content: [{ type: "text", text:
+        "EMPTY: the terms bank has not been started. The first patch_terms call creates it — addTheme, then addTerm." }] };
+      const doc = snap.val();
+      doc.themes = asArray(doc.themes);
+      doc.terms = asArray(doc.terms);
+      if (q) {
+        const needle = tNorm(q);
+        const hits = doc.terms.filter(t => t && [t.term, ...asArray(t.aka), t.meaning, t.origin, t.example]
+          .some(f => tNorm(f).includes(needle)));
+        return { content: [{ type: "text", text: JSON.stringify({ q, matches: hits, themes: doc.themes }, null, 2) }] };
+      }
+      return { content: [{ type: "text", text: JSON.stringify(
+        { ...doc, _derived: { relatedBy: tRelatedBy(doc) } }, null, 2) }] };
+    }
+  );
+
+  server.tool(
+    "patch_terms",
+    "Write to the terms bank. The only write path. THE BATCH IS ATOMIC: one invalid op refuses the whole batch and nothing is written, with every fault named. Pass dryRun:true to validate without writing. The first write on an empty bank creates it. The server assigns ids (slugs of the name) and stamps added/updated. Ops, applied in order — a later op may refer to a theme or term added earlier in the same batch:\n" +
+    "THEMES:\n" +
+    "  { op:'addTheme', name:'How organisations learn and change', after:'<themeId>' }  — after optional; omit to add at the end\n" +
+    "  { op:'renameTheme', themeId:'...', name:'...' }\n" +
+    "  { op:'moveTheme', themeId:'...', after:'<themeId>' }  — or before:'<themeId>'; neither = to the end\n" +
+    "TERMS:\n" +
+    "  { op:'addTerm', term:'Double-loop learning', themeId:'...', meaning:'...', origin:'...', example:'...', aka:['...'], related:['<termId>'], sources:[{title:'...', url:'https://...'}] }  — term, themeId and meaning required. Refused if the name already exists as a term or alias: check with get_terms q first, and add an example to the existing entry instead.\n" +
+    "  { op:'setTerm', termId:'...', term:'...', themeId:'...', meaning:'...', origin:'...', example:'...', aka:[...] }  — replaces only the fields you pass\n" +
+    "  { op:'link', termId:'a', relatedId:'b' }  — stored one way; the reverse link is derived for display\n" +
+    "  { op:'unlink', termId:'a', relatedId:'b' }\n" +
+    "  { op:'addSource', termId:'...', title:'...', url:'https://...' }\n" +
+    "  { op:'retireTerm', termId:'...' }  /  { op:'restoreTerm', termId:'...' }  — no hard delete; a retired term stays readable but is hidden on the page by default\n" +
+    "WRITING RULES: British spelling, en dashes. meaning in plain English (2–3 sentences, ending with the everyday version if there is one); origin = who, when, where published; example = one or two sentences. An example drawn from Richard's work must be one he actually described, and names no colleagues.",
+    {
+      ops: z.string().describe("JSON array of operation objects, applied in order"),
+      dryRun: z.boolean().optional().describe("Validate and report what would change; nothing written")
+    },
+    async ({ ops, dryRun }) => {
+      let operations;
+      try { operations = JSON.parse(ops); }
+      catch (e) { return { content: [{ type: "text", text: "ERROR: invalid ops JSON — " + e.message }] }; }
+      if (!Array.isArray(operations) || !operations.length)
+        return { content: [{ type: "text", text: "ERROR: ops must be a non-empty JSON array." }] };
+
+      const snap = await db.ref(TNODE).get();
+      const prior = snap.exists() ? snap.val() : null;
+      // Work on a copy so a refused batch cannot leave a half-edited object in memory.
+      const doc = prior ? JSON.parse(JSON.stringify(prior)) : { themes: [], terms: [], meta: {} };
+      doc.themes = asArray(doc.themes).filter(Boolean);
+      doc.terms = asArray(doc.terms).filter(Boolean);
+      doc.terms.forEach(t => { t.aka = asArray(t.aka); t.related = asArray(t.related); t.sources = asArray(t.sources); });
+      const now = new Date().toISOString();
+      const applied = [], errors = [];
+      const need = (o, i, keys) => {
+        const missing = keys.filter(k => !o[k] || !String(o[k]).trim());
+        if (missing.length) errors.push("op " + i + ": " + o.op + " needs " + missing.join(", "));
+        return !missing.length;
+      };
+      const placeTheme = (theme, o) => {
+        const anchor = o.after || o.before;
+        const idx = anchor ? doc.themes.findIndex(t => t.id === String(anchor)) : -1;
+        if (anchor && idx < 0) return false;
+        if (idx < 0) doc.themes.push(theme);
+        else doc.themes.splice(o.after ? idx + 1 : idx, 0, theme);
+        return true;
+      };
+
+      operations.forEach((o, i) => {
+        try {
+          switch (o && o.op) {
+
+            case "addTheme": {
+              if (!need(o, i, ["name"])) break;
+              const id = tSlug(o.name);
+              if (!id) { errors.push("op " + i + ": addTheme name gives an empty id"); break; }
+              if (tFindTheme(doc, id)) { errors.push("op " + i + ": theme " + id + " already exists"); break; }
+              if (!placeTheme({ id, name: String(o.name).trim() }, o)) {
+                errors.push("op " + i + ": theme " + (o.after || o.before) + " not found"); break; }
+              applied.push("theme+ " + id);
+              break;
+            }
+
+            case "renameTheme": {
+              const th = tFindTheme(doc, o.themeId);
+              if (!th) { errors.push("op " + i + ": theme " + o.themeId + " not found"); break; }
+              if (!need(o, i, ["name"])) break;
+              th.name = String(o.name).trim();   // id stays: terms point at it
+              applied.push("theme~ " + th.id);
+              break;
+            }
+
+            case "moveTheme": {
+              const th = tFindTheme(doc, o.themeId);
+              if (!th) { errors.push("op " + i + ": theme " + o.themeId + " not found"); break; }
+              if ((o.after || o.before) === th.id) { errors.push("op " + i + ": a theme cannot move relative to itself"); break; }
+              doc.themes = doc.themes.filter(t => t.id !== th.id);
+              if (!placeTheme(th, o)) { doc.themes.push(th);
+                errors.push("op " + i + ": theme " + (o.after || o.before) + " not found"); break; }
+              applied.push("theme> " + th.id);
+              break;
+            }
+
+            case "addTerm": {
+              if (!need(o, i, ["term", "themeId", "meaning"])) break;
+              if (!tFindTheme(doc, o.themeId)) { errors.push("op " + i + ": theme " + o.themeId + " not found"); break; }
+              const id = tSlug(o.term);
+              if (!id) { errors.push("op " + i + ": addTerm term gives an empty id"); break; }
+              const clash = tFindTerm(doc, id) || tClash(doc, o.term) ||
+                asArray(o.aka).map(a => tClash(doc, a)).find(Boolean);
+              if (clash) { errors.push("op " + i + ": '" + o.term + "' is already banked as " + clash.id +
+                " — add to that entry instead"); break; }
+              const related = asArray(o.related).map(String);
+              const missing = related.filter(r => !tFindTerm(doc, r));
+              if (missing.length) { errors.push("op " + i + ": related term(s) not found: " + missing.join(", ")); break; }
+              doc.terms.push({
+                id, term: String(o.term).trim(),
+                aka: asArray(o.aka).map(a => String(a).trim()).filter(Boolean),
+                themeId: String(o.themeId),
+                meaning: String(o.meaning).trim(),
+                origin: String(o.origin || "").trim(),
+                example: String(o.example || "").trim(),
+                related, sources: tSources(o.sources),
+                state: "live", added: now, updated: now
+              });
+              applied.push("term+ " + id);
+              break;
+            }
+
+            case "setTerm": {
+              const t = tFindTerm(doc, o.termId);
+              if (!t) { errors.push("op " + i + ": term " + o.termId + " not found"); break; }
+              if (o.themeId !== undefined && !tFindTheme(doc, o.themeId)) {
+                errors.push("op " + i + ": theme " + o.themeId + " not found"); break; }
+              if (o.term !== undefined) {
+                const clash = tClash(doc, o.term, t.id);
+                if (clash) { errors.push("op " + i + ": '" + o.term + "' is already banked as " + clash.id); break; }
+              }
+              // The id does NOT follow a rename: related[] links elsewhere point at it.
+              ["term", "themeId", "meaning", "origin", "example"].forEach(k => {
+                if (o[k] !== undefined) t[k] = String(o[k]).trim(); });
+              if (o.aka !== undefined) t.aka = asArray(o.aka).map(a => String(a).trim()).filter(Boolean);
+              t.updated = now;
+              applied.push("term~ " + t.id);
+              break;
+            }
+
+            case "link":
+            case "unlink": {
+              const t = tFindTerm(doc, o.termId), r = tFindTerm(doc, o.relatedId);
+              if (!t || !r) { errors.push("op " + i + ": term " + (!t ? o.termId : o.relatedId) + " not found"); break; }
+              if (t.id === r.id) { errors.push("op " + i + ": a term cannot link to itself"); break; }
+              if (o.op === "link") { if (!t.related.includes(r.id)) t.related.push(r.id); }
+              else t.related = t.related.filter(x => x !== r.id);
+              t.updated = now;
+              applied.push((o.op === "link" ? "link " : "unlink ") + t.id + "→" + r.id);
+              break;
+            }
+
+            case "addSource": {
+              const t = tFindTerm(doc, o.termId);
+              if (!t) { errors.push("op " + i + ": term " + o.termId + " not found"); break; }
+              if (!/^https?:\/\//.test(String(o.url || ""))) { errors.push("op " + i + ": addSource needs an http(s) url"); break; }
+              if (!t.sources.some(s => s.url === String(o.url))) t.sources.push(...tSources([o]));
+              t.updated = now;
+              applied.push("source " + t.id);
+              break;
+            }
+
+            case "retireTerm":
+            case "restoreTerm": {
+              const t = tFindTerm(doc, o.termId);
+              if (!t) { errors.push("op " + i + ": term " + o.termId + " not found"); break; }
+              t.state = o.op === "retireTerm" ? "retired" : "live";
+              t.updated = now;
+              applied.push((o.op === "retireTerm" ? "retire " : "restore ") + t.id);
+              break;
+            }
+
+            default:
+              errors.push("op " + i + ": unknown op '" + (o && o.op) + "'");
+          }
+        } catch (e) {
+          errors.push("op " + i + ": " + e.message);
+        }
+      });
+
+      if (errors.length)
+        return { content: [{ type: "text", text:
+          "ERROR: refused — nothing written. A batch applies as a whole or not at all. " + errors.join("; ") +
+          (applied.length ? " | Valid op(s) in the same batch, also not applied: " + applied.join(", ") : "") }] };
+      if (dryRun)
+        return { content: [{ type: "text", text:
+          "DRY RUN: nothing written. The batch is valid and would apply: " + applied.join(", ") + "." }] };
+
+      await remember(TOPS, archiveKey(), {
+        ts: now,
+        priorStamp: prior?.meta?.lastUpdated || null,
+        applied: applied.slice(0, 40),
+        ops: operations.slice(0, 40),
+        // Prior state of just the terms and themes the batch touched.
+        before: prior ? {
+          terms: asArray(prior.terms).filter(t => t && operations.some(o => o && (o.termId === t.id || o.relatedId === t.id))),
+          themes: operations.some(o => o && /Theme$/.test(String(o.op))) ? asArray(prior.themes) : []
+        } : {}
+      }, OPS_KEEP).catch(e => console.error("terms archiveDelta failed", e));
+
+      doc.meta = doc.meta || {};
+      doc.meta.lastUpdated = now;
+      doc.meta.updatedBy = "claude";
+      await db.ref(TNODE).set(doc);
+      return { content: [{ type: "text", text:
+        "OK: terms bank patched at " + now + " — " + applied.join(", ") + " (delta archived)." }] };
+    }
+  );
+
   return server;
 }
 
@@ -2035,4 +2313,4 @@ app.get(PATH, (_req, res) => res.status(405).send("POST only"));
 app.get("/", (_req, res) => res.send("walk-reference MCP: ok"));
 
 const port = process.env.PORT || 8080;
-app.listen(port, () => console.log("postitpa board server v122 listening on " + port));
+app.listen(port, () => console.log("postitpa board server v123 listening on " + port));

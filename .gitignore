@@ -12,3 +12,7 @@ strategy/*.seed.json
 review/seed.json
 review/*.seed.json
 review/export*.md
+
+# Same rule for the terms bank (v123): its entries are seeded and written in
+# conversation through patch_terms, and never committed here.
+terms*.json

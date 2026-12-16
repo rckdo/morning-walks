@@ -264,6 +264,16 @@ The rules that make it work, and that a session must not break:
 
 ---
 
+## 4f. The terms bank — a fourth document (v123)
+
+`/termsBank` is a personal glossary of named ideas: themes[], terms[] (meaning, origin, example, related links, sources), meta. Tools on the same MCP endpoint: `get_terms` (full read, or `q` to search before adding) and `patch_terms` (atomic batches, `dryRun`, no hard delete — `retireTerm`). Ids are slugs of the name and never change on rename, because `related[]` elsewhere points at them; links are stored one way and the reverse is derived.
+
+The page is **not** in this repo: it lives in `rckdo/terms` and only reads. Same exposure rule as everything else: uid-scoped read, no write, deploy the rules and verify signed-out reads of `/termsBank` return `permission_denied` before seeding. The seed content is never committed — it is passed to `patch_terms` in a chat.
+
+Until §4d is fixed, the terms bank is exactly as exposed as the strategy record: the admin-SDK path behind the committed secret bypasses these rules.
+
+---
+
 ## 5. Repo / infrastructure quick facts
 
 - **GitHub user:** `rckdo`
